@@ -1,3 +1,4 @@
+// src/components/layout/DashboardLayout.tsx 
 import { ReactNode, useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -16,7 +17,6 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { WebsiteSelector } from "@/components/dashboard/WebsiteSelector";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import sigmeLogo from "@/assets/sigme-logo.png";
 
@@ -39,14 +39,33 @@ function Sidebar({ className, onLogout }: { className?: string; onLogout: () => 
   const [user, setUser] = useState<{ email?: string; name?: string } | null>(null);
 
   useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) {
+    //  Get user from localStorage
+    const loadUser = () => {
+      try {
+        const userData = localStorage.getItem('user');
+        if (userData) {
+          const parsed = JSON.parse(userData);
+          setUser({
+            email: parsed.email || 'user@example.com',
+            name: parsed.full_name || parsed.name || parsed.email?.split('@')[0] || 'User',
+          });
+        } else {
+          // Fallback
+          setUser({
+            email: 'user@example.com',
+            name: 'User',
+          });
+        }
+      } catch (error) {
+        console.error('Failed to load user:', error);
         setUser({
-          email: user.email,
-          name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
+          email: 'user@example.com',
+          name: 'User',
         });
       }
-    });
+    };
+
+    loadUser();
   }, []);
 
   const initials = user?.name
@@ -118,15 +137,13 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const currentPage = navigation.find((item) => item.href === location.pathname);
   const pageTitle = currentPage?.name || "Dashboard";
 
-  const handleLogout = async () => {
-    try {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
-      toast.success("Signed out successfully");
-      navigate("/auth");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to sign out");
-    }
+  const handleLogout = () => {
+    //  Clear tokens from localStorage
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('user');
+    
+    toast.success("Signed out successfully");
+    navigate("/login");
   };
 
   return (

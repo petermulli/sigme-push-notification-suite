@@ -1,38 +1,30 @@
-/**
- * Website Context (Production Version)
- * 
- * Manages website data from the database.
- * Provides CRUD operations for multi-website management.
- */
-
+// src/contexts/WebsiteContext.tsx - FIXED VERSION
 import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
+import { useLocation } from "react-router-dom";
 
-// Type matching database schema
 export interface Website {
   id: string;
   name: string;
   url: string;
+  domain: string;
   description?: string;
-  createdAt: string;
-  updatedAt: string;
-  subscriberCount: number;
-  notificationsSent: number;
-  vapidPublicKey: string;
-  vapidPrivateKey: string;
-  apiToken: string;
+  created_at: string;
+  updated_at: string;
+  active_subscribers?: number;
+  notifications_sent?: number;
   status: "active" | "pending" | "inactive";
-  isVerified: boolean;
-  userId: string;
+  user_id: string;
 }
 
 interface WebsiteContextType {
   websites: Website[];
   currentWebsite: Website | null;
   isLoading: boolean;
+  error: string | null;
   setCurrentWebsite: (website: Website | null) => void;
-  addWebsite: (website: Omit<Website, "userId">) => Promise<Website | null>;
+  addWebsite: (data: { name: string; url: string; domain: string; description?: string }) => Promise<Website | null>;
   updateWebsite: (id: string, updates: Partial<Website>) => Promise<boolean>;
   deleteWebsite: (id: string) => Promise<boolean>;
   refreshWebsites: () => Promise<void>;
@@ -40,190 +32,174 @@ interface WebsiteContextType {
 
 const WebsiteContext = createContext<WebsiteContextType | undefined>(undefined);
 
-// Convert database row to Website type
-function dbToWebsite(row: any): Website {
-  return {
-    id: row.id,
-    name: row.name,
-    url: row.url,
-    description: row.description,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    subscriberCount: row.subscriber_count,
-    notificationsSent: row.notifications_sent,
-    vapidPublicKey: row.vapid_public_key,
-    vapidPrivateKey: row.vapid_private_key,
-    apiToken: row.api_token,
-    status: row.status as "active" | "pending" | "inactive",
-    isVerified: row.is_verified,
-    userId: row.user_id,
-  };
-}
-
 export function WebsiteProvider({ children }: { children: ReactNode }) {
   const [websites, setWebsites] = useState<Website[]>([]);
   const [currentWebsite, setCurrentWebsite] = useState<Website | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const location = useLocation();
 
-  // Fetch websites from database
   const refreshWebsites = async () => {
+    //  Don't fetch if we're on public pages
+    if (location.pathname.includes('/login') || location.pathname.includes('/auth') || location.pathname === '/') {
+      // console.log(' [WebsiteContext] Skipping fetch - on public page');
+      setIsLoading(false);
+      return;
+    }
+
+    //  Check if token exists before making request
+    const token = localStorage.getItem('access_token');
+    if (!token) {
+      // console.log(' [WebsiteContext] Skipping fetch - no token');
+      setIsLoading(false);
+      return;
+    }
+
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      setIsLoading(true);
+      setError(null);
       
-      if (!session?.user) {
-        setWebsites([]);
-        setCurrentWebsite(null);
-        setIsLoading(false);
-        return;
+      // console.log(' [WebsiteContext] Starting to fetch websites...');
+      // console.log(' [WebsiteContext] Token exists:', !!token);
+      // console.log(' [WebsiteContext] Current path:', location.pathname);
+      
+      const data = await api.websites.list();
+      
+      // console.log(' [WebsiteContext] Raw API response:', data);
+      
+      //  Handle multiple response formats
+      let websiteList: Website[] = [];
+      
+      if (data.success === true && Array.isArray(data.websites)) {
+        websiteList = data.websites;
+      } else if (data.success === false) {
+        throw new Error(data.error || 'Failed to fetch websites');
+      } else if (Array.isArray(data)) {
+        websiteList = data;
+      } else {
+        console.error(' [WebsiteContext] Unexpected response format:', data);
+        throw new Error('Unexpected response format from server');
       }
-
-      const { data, error } = await supabase
-        .from("websites")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        console.error("Error fetching websites:", error);
-        toast({
-          title: "Error",
-          description: "Failed to load websites",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      const websiteList = (data || []).map(dbToWebsite);
+      
+      // console.log(` [WebsiteContext] Loaded ${websiteList.length} websites`);
       setWebsites(websiteList);
 
-      // Set current website if not set or if current is deleted
+      // Set current website
       if (websiteList.length > 0) {
-        if (!currentWebsite || !websiteList.find(w => w.id === currentWebsite.id)) {
-          // Try to restore from localStorage
-          const savedWebsiteId = localStorage.getItem("sigme_current_website");
-          const savedWebsite = savedWebsiteId 
-            ? websiteList.find(w => w.id === savedWebsiteId) 
-            : null;
-          setCurrentWebsite(savedWebsite || websiteList[0]);
+        if (!currentWebsite || !websiteList.find((w: Website) => w.id === currentWebsite.id)) {
+          // console.log(' [WebsiteContext] Setting current website to:', websiteList[0].name);
+          setCurrentWebsite(websiteList[0]);
         }
       } else {
+        // console.log(' [WebsiteContext] No websites found');
         setCurrentWebsite(null);
       }
-    } catch (error) {
-      console.error("Error in refreshWebsites:", error);
+      
+    } catch (error: any) {
+      console.error(' [WebsiteContext] Error fetching websites:', error);
+      console.error(' [WebsiteContext] Error message:', error.message);
+      
+      setWebsites([]);
+      setCurrentWebsite(null);
+      setError(error.message || 'Failed to load websites');
+      
+      //  DON'T re-throw the error - just log it
+      // This prevents redirect loops
+      
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Add new website
-  const addWebsite = async (website: Omit<Website, "userId">): Promise<Website | null> => {
+  const addWebsite = async (data: { 
+    name: string; 
+    url: string; 
+    domain: string;
+    description?: string;
+  }): Promise<Website | null> => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      // console.log(' [WebsiteContext] Creating website:', data);
+      const result = await api.websites.create(data);
       
-      if (!session?.user) {
-        toast({
-          title: "Error",
-          description: "You must be logged in to add a website",
-          variant: "destructive",
-        });
-        return null;
+      // console.log(' [WebsiteContext] Create result:', result);
+      
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to create website');
       }
 
-      const { data, error } = await supabase
-        .from("websites")
-        .insert({
-          id: website.id,
-          user_id: session.user.id,
-          name: website.name,
-          url: website.url,
-          description: website.description,
-          vapid_public_key: website.vapidPublicKey,
-          vapid_private_key: website.vapidPrivateKey,
-          api_token: website.apiToken,
-          status: website.status,
-          is_verified: website.isVerified,
-        })
-        .select()
-        .single();
-
-      if (error) {
-        console.error("Error adding website:", error);
-        toast({
-          title: "Error",
-          description: error.message || "Failed to add website",
-          variant: "destructive",
-        });
-        return null;
-      }
-
-      const newWebsite = dbToWebsite(data);
+      const newWebsite = result.website;
+      // console.log(' [WebsiteContext] Website created:', newWebsite.id);
+      
       setWebsites(prev => [newWebsite, ...prev]);
       setCurrentWebsite(newWebsite);
       
+      toast({
+        title: "Success",
+        description: "Website added successfully",
+      });
+      
       return newWebsite;
-    } catch (error) {
-      console.error("Error in addWebsite:", error);
+    } catch (error: any) {
+      console.error(' [WebsiteContext] Error adding website:', error);
+      toast({
+        title: "Error",
+        description: error.message || "Failed to add website",
+        variant: "destructive",
+      });
       return null;
     }
   };
 
-  // Update website
   const updateWebsite = async (id: string, updates: Partial<Website>): Promise<boolean> => {
     try {
-      const dbUpdates: any = {};
-      if (updates.name !== undefined) dbUpdates.name = updates.name;
-      if (updates.url !== undefined) dbUpdates.url = updates.url;
-      if (updates.description !== undefined) dbUpdates.description = updates.description;
-      if (updates.status !== undefined) dbUpdates.status = updates.status;
-      if (updates.isVerified !== undefined) dbUpdates.is_verified = updates.isVerified;
-
-      const { error } = await supabase
-        .from("websites")
-        .update(dbUpdates)
-        .eq("id", id);
-
-      if (error) {
-        console.error("Error updating website:", error);
-        toast({
-          title: "Error",
-          description: "Failed to update website",
-          variant: "destructive",
-        });
-        return false;
+      // console.log(' [WebsiteContext] Updating website:', id, updates);
+      
+      const apiUpdates: any = {};
+      
+      if (updates.name !== undefined) apiUpdates.name = updates.name;
+      if (updates.url !== undefined) apiUpdates.url = updates.url;
+      if (updates.description !== undefined) apiUpdates.description = updates.description;
+      if (updates.status !== undefined) apiUpdates.status = updates.status;
+      if (updates.domain !== undefined) apiUpdates.domain = updates.domain;
+      
+      const result = await api.websites.update(id, apiUpdates);
+      
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to update website');
       }
 
-      // Update local state
       setWebsites(prev =>
-        prev.map(w => (w.id === id ? { ...w, ...updates, updatedAt: new Date().toISOString() } : w))
+        prev.map(w => (w.id === id ? { ...w, ...updates, updated_at: new Date().toISOString() } : w))
       );
       
       if (currentWebsite?.id === id) {
         setCurrentWebsite(prev => prev ? { ...prev, ...updates } : null);
       }
 
+      toast({
+        title: "Success",
+        description: "Website updated successfully",
+      });
+
       return true;
-    } catch (error) {
-      console.error("Error in updateWebsite:", error);
+    } catch (error: any) {
+      console.error(' [WebsiteContext] Error updating website:', error);
+      toast({
+        title: "Error",
+        description: error.message || "Failed to update website",
+        variant: "destructive",
+      });
       return false;
     }
   };
 
-  // Delete website
   const deleteWebsite = async (id: string): Promise<boolean> => {
     try {
-      const { error } = await supabase
-        .from("websites")
-        .delete()
-        .eq("id", id);
+      // console.log(' [WebsiteContext] Deleting website:', id);
+      const result = await api.websites.delete(id);
 
-      if (error) {
-        console.error("Error deleting website:", error);
-        toast({
-          title: "Error",
-          description: "Failed to delete website",
-          variant: "destructive",
-        });
-        return false;
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to delete website');
       }
 
       const newWebsites = websites.filter(w => w.id !== id);
@@ -233,30 +209,39 @@ export function WebsiteProvider({ children }: { children: ReactNode }) {
         setCurrentWebsite(newWebsites[0] || null);
       }
 
+      toast({
+        title: "Success",
+        description: "Website deleted successfully",
+      });
+
       return true;
-    } catch (error) {
-      console.error("Error in deleteWebsite:", error);
+    } catch (error: any) {
+      console.error(' [WebsiteContext] Error deleting website:', error);
+      toast({
+        title: "Error",
+        description: error.message || "Failed to delete website",
+        variant: "destructive",
+      });
       return false;
     }
   };
 
-  // Save current website to localStorage
+  //  Load websites when we navigate to dashboard
   useEffect(() => {
-    if (currentWebsite) {
-      localStorage.setItem("sigme_current_website", currentWebsite.id);
+    if (location.pathname.startsWith('/dashboard')) {
+      // console.log( '[WebsiteContext] Dashboard detected, loading websites...');
+      
+      // Small delay to ensure token is saved
+      const timer = setTimeout(() => {
+        refreshWebsites();
+      }, 100);
+      
+      return () => clearTimeout(timer);
+    } else {
+      // console.log(' [WebsiteContext] Not on dashboard, skipping load');
+      setIsLoading(false);
     }
-  }, [currentWebsite]);
-
-  // Initial load and auth state listener
-  useEffect(() => {
-    refreshWebsites();
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
-      refreshWebsites();
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
+  }, [location.pathname]);
 
   return (
     <WebsiteContext.Provider
@@ -264,6 +249,7 @@ export function WebsiteProvider({ children }: { children: ReactNode }) {
         websites,
         currentWebsite,
         isLoading,
+        error,
         setCurrentWebsite,
         addWebsite,
         updateWebsite,

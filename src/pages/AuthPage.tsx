@@ -1,49 +1,29 @@
-/**
- * Authentication Page
- * 
- * Handles user login and signup for the Sigme dashboard.
- * Uses Lovable Cloud (Supabase) authentication.
- */
-
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+// src/pages/AuthPage.tsx 
+import { useState } from "react";
+import { useNavigate, useLocation } from "react-router-dom"; //  Add these imports
 import { Mail, Lock, User, ArrowRight, Bell, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { api, tokenManager } from "@/lib/api";
 
 type AuthMode = "login" | "signup";
 
 export default function AuthPage() {
-  const navigate = useNavigate();
   const [mode, setMode] = useState<AuthMode>("login");
   const [loading, setLoading] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
-
-  // Check if user is already logged in
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
-        if (session?.user) {
-          navigate("/dashboard");
-        }
-      }
-    );
-
-    // Check current session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user) {
-        navigate("/dashboard");
-      }
-    });
-
-    return () => subscription.unsubscribe();
-  }, [navigate]);
+  
+  //  Add navigation hooks
+  const navigate = useNavigate();
+  const location = useLocation();
+  
+  // Get the page user was trying to access (if redirected from protected route)
+  const from = (location.state as any)?.from?.pathname || '/dashboard';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,56 +31,77 @@ export default function AuthPage() {
 
     try {
       if (mode === "signup") {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/dashboard`,
-            data: {
-              full_name: fullName,
-            },
-          },
+        // console.log('[Auth]  Attempting signup...');
+        const response = await api.auth.signup(email, password, fullName);
+        
+        // console.log('[Auth]  Signup successful, response:', response);
+        
+        // Verify token was saved
+        const savedToken = tokenManager.get();
+        // console.log('[Auth]  Token after signup:', savedToken ? 'Exists' : 'Missing!');
+        
+        if (!savedToken) {
+          throw new Error('Authentication failed - no token received');
+        }
+
+        toast({ 
+          title: "Account created!", 
+          description: "Welcome to Sigme" 
         });
 
-        if (error) throw error;
-
-        toast({
-          title: "Account created!",
-          description: "You can now access your dashboard.",
-        });
-        navigate("/dashboard");
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-
-        if (error) throw error;
-
-        toast({
-          title: "Welcome back!",
-          description: "Signed in successfully.",
-        });
-        navigate("/dashboard");
+        // console.log('[Auth]  Navigating to dashboard...');
+        
+        //  Small delay to ensure token is persisted
+        await new Promise(resolve => setTimeout(resolve, 100));
+        
+        navigate('/dashboard', { replace: true });
+        return;
       }
-    } catch (error: any) {
-      console.error("Auth error:", error);
+
+      // LOGIN
+      // console.log('[Auth]  Attempting login...');
+      const response = await api.auth.login(email, password);
       
-      let errorMessage = "An error occurred";
-      if (error.message.includes("Invalid login credentials")) {
-        errorMessage = "Invalid email or password";
-      } else if (error.message.includes("User already registered")) {
-        errorMessage = "This email is already registered. Please sign in.";
-      } else if (error.message.includes("Password")) {
-        errorMessage = "Password must be at least 6 characters";
-      } else {
-        errorMessage = error.message;
+      // console.log('[Auth]  Login successful, response:', response);
+      
+      // Verify token was saved
+      const savedToken = tokenManager.get();
+      // console.log('[Auth]  Token after login:', savedToken ? 'Exists' : 'Missing!');
+      
+      if (!savedToken) {
+        throw new Error('Authentication failed - no token received');
       }
+
+      toast({ 
+        title: "Welcome back!", 
+        description: "Signed in successfully" 
+      });
+
+      // console.log('[Auth]  Navigating to:', from);
       
-      toast({
-        title: "Error",
-        description: errorMessage,
-        variant: "destructive",
+      //  Small delay to ensure token is persisted
+      await new Promise(resolve => setTimeout(resolve, 100));
+      
+      navigate(from, { replace: true });
+
+    } catch (err: any) {
+      console.error('[Auth]  Error:', err);
+
+      let message = err.message || "Authentication failed";
+      
+      // Better error messages
+      if (message.includes("Invalid login credentials") || message.includes("Invalid")) {
+        message = "Invalid email or password";
+      } else if (message.includes("User already registered") || message.includes("already")) {
+        message = "Email already registered. Please sign in.";
+      } else if (message.includes("Password")) {
+        message = "Password must be at least 6 characters";
+      }
+
+      toast({ 
+        title: "Error", 
+        description: message, 
+        variant: "destructive" 
       });
     } finally {
       setLoading(false);
@@ -109,13 +110,13 @@ export default function AuthPage() {
 
   return (
     <div className="min-h-screen bg-background flex">
-      {/* Left Panel - Branding */}
+      {/* LEFT PANEL */}
       <div className="hidden lg:flex lg:w-1/2 gradient-primary p-12 flex-col justify-between relative overflow-hidden">
         <div className="absolute inset-0 opacity-10">
           <div className="absolute top-20 left-10 w-64 h-64 rounded-full bg-white/20 blur-3xl" />
           <div className="absolute bottom-40 right-20 w-96 h-96 rounded-full bg-white/10 blur-3xl" />
         </div>
-        
+
         <div className="relative z-10">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur flex items-center justify-center">
@@ -130,9 +131,9 @@ export default function AuthPage() {
             Engage your users with powerful push notifications
           </h1>
           <p className="text-lg text-white/80">
-            Send targeted, scheduled, and recurring notifications across web, iOS, and Android — all from one beautiful dashboard.
+            Send targeted, scheduled, and recurring notifications across web, iOS, and Android.
           </p>
-          
+
           <div className="grid grid-cols-2 gap-4 pt-4">
             <div className="p-4 rounded-xl bg-white/10 backdrop-blur">
               <div className="text-2xl font-bold text-white">∞</div>
@@ -150,17 +151,9 @@ export default function AuthPage() {
         </div>
       </div>
 
-      {/* Right Panel - Auth Form */}
+      {/* RIGHT PANEL */}
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="w-full max-w-md space-y-8">
-          {/* Mobile Logo */}
-          <div className="lg:hidden flex items-center justify-center gap-3 mb-8">
-            <div className="w-10 h-10 rounded-xl gradient-primary flex items-center justify-center">
-              <Bell className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-2xl font-semibold text-foreground">Sigme</span>
-          </div>
-
           <div className="text-center">
             <h2 className="text-2xl font-bold text-foreground">
               {mode === "login" ? "Welcome back" : "Create your account"}
@@ -172,7 +165,6 @@ export default function AuthPage() {
             </p>
           </div>
 
-          {/* Mode Toggle */}
           <div className="flex gap-1 p-1 rounded-lg bg-muted">
             <button
               type="button"
@@ -268,17 +260,6 @@ export default function AuthPage() {
               )}
             </Button>
           </form>
-
-          <p className="text-center text-sm text-muted-foreground">
-            By continuing, you agree to our{" "}
-            <a href="#" className="text-primary hover:underline">
-              Terms of Service
-            </a>{" "}
-            and{" "}
-            <a href="#" className="text-primary hover:underline">
-              Privacy Policy
-            </a>
-          </p>
         </div>
       </div>
     </div>
